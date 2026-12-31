@@ -1,0 +1,272 @@
+<!doctype html>
+<html lang="fa" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>حضور و غیاب دبستان معلم</title>
+<link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;700&display=swap" rel="stylesheet">
+<style>
+body{margin:0;font-family:Vazirmatn,Tahoma,sans-serif;background:#f3f6f4;color:#17251f}
+header{background:#1f5c47;color:#fff;padding:14px;display:flex;justify-content:space-between;gap:8px;border-bottom:5px solid #e8b931}
+main{max-width:640px;margin:auto;padding:12px}
+input,select,button{font:inherit;padding:10px;border:1px solid #b7c6be;border-radius:8px;background:#fff;color:inherit;max-width:100%}
+button{background:#1f5c47;color:#fff;cursor:pointer}
+button.alt{background:#fff;color:#1f5c47}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:10px 0}
+.item{background:#fff;border-bottom:1px solid #dbe4df;padding:10px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+.abs{background:#fde5e1}
+.cal{display:grid;grid-template-columns:repeat(7,1fr);gap:4px;text-align:center}
+.cal button{padding:8px 0}
+.bells{display:grid;grid-template-columns:repeat(5,1fr);gap:4px;margin:10px 0}
+a.call{background:#e8b931;color:#17251f;padding:8px 14px;border-radius:8px;text-decoration:none}
+.tbl{overflow-x:auto;background:#fff;border:1px solid #b7c6be;border-radius:10px}
+table{border-collapse:collapse;width:100%;white-space:nowrap;font-size:14px}
+th{background:#1f5c47;color:#fff;padding:10px}
+td{padding:8px 10px;border-top:1px solid #dbe4df;text-align:center}
+tr:nth-child(even) td{background:#eef5f1}
+td button{padding:5px 10px}
+main:has(.tbl){max-width:1100px}
+</style></head><body>
+<header><b>دبستان معلم</b><span id="who"></span></header>
+<main id="app">در حال بارگذاری…</main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.57.4/dist/umd/supabase.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script src="config.js"></script>
+<script>
+const DOMAIN = '@moallem.app';
+
+const sb = supabase.createClient(URL_, KEY);
+const signer = supabase.createClient(URL_, KEY, {auth:{persistSession:false, autoRefreshToken:false, storageKey:'signer'}});
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => '&#'+c.charCodeAt(0)+';');
+const must = ({data, error}) => { if (error) { alert('خطا: '+error.message); throw error } return data };
+const latin = s => String(s ?? '').replace(/[۰-۹٠-٩]/g, d => d.charCodeAt(0) & 15).trim();
+let me, tab = 'classes', day = noon(new Date()), view = day, period = 1;
+
+function noon(d){ d = new Date(d); d.setHours(12,0,0,0); return d }
+function add(d,n){ d = new Date(d); d.setDate(d.getDate()+n); return d }
+const fmt = new Intl.DateTimeFormat('en-US-u-ca-persian',{year:'numeric',month:'numeric',day:'numeric'});
+const part = (d,t) => parseInt(fmt.formatToParts(d).find(p=>p.type===t).value);
+const iso = d => [d.getFullYear(), d.getMonth()+1, d.getDate()].map(n=>String(n).padStart(2,'0')).join('-');
+const fa = (d,o) => new Intl.DateTimeFormat('fa-IR-u-ca-persian',o).format(d);
+
+function calendar(el, onPick){
+  const first = add(view, 1-part(view,'day'));
+  let h = `<div class="row"><button class="alt" id="pm">ماه قبل</button><b>${fa(first,{month:'long',year:'numeric'})}</b><button class="alt" id="nm">ماه بعد</button></div><div class="cal">`;
+  h += [...'شیدسچپج'].map(x=>`<b>${x}</b>`).join('') + '<i></i>'.repeat((first.getDay()+1)%7);
+  for (let d=first; part(d,'month')===part(first,'month'); d=add(d,1))
+    h += `<button class="${iso(d)===iso(day)?'':'alt'}" data-d="${iso(d)}">${part(d,'day').toLocaleString('fa')}</button>`;
+  el.innerHTML = h+'</div><p>'+fa(day,{dateStyle:'full'})+'</p>';
+  $('pm').onclick = () => { view = add(first,-1); calendar(el,onPick) };
+  $('nm').onclick = () => { view = add(first,32); calendar(el,onPick) };
+  el.querySelectorAll('[data-d]').forEach(b => b.onclick = () => { day = noon(b.dataset.d+'T12:00'); calendar(el,onPick); onPick() });
+}
+
+function excel(file){
+  return file.arrayBuffer().then(b => { const w = XLSX.read(b); return XLSX.utils.sheet_to_json(w.Sheets[w.SheetNames[0]], {defval:'', raw:false}) });
+}
+function save(rows, name){
+  const w = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(w, XLSX.utils.json_to_sheet(rows), 'Sheet1');
+  XLSX.writeFile(w, name);
+}
+
+function login(){
+  $('who').textContent = '';
+  $('app').innerHTML = `<h2>ورود</h2><div class="row"><input id="u" placeholder="نام کاربری" autocapitalize="off" dir="ltr"><input id="p" type="password" placeholder="رمز" dir="ltr"><button id="go">ورود</button></div>`;
+  $('go').onclick = async () => {
+    const {error} = await sb.auth.signInWithPassword({email:latin($('u').value).toLowerCase()+DOMAIN, password:latin($('p').value)});
+    error ? alert('ورود ناموفق: '+error.message) : start();
+  };
+}
+
+async function start(){
+  const {data:{session}} = await sb.auth.getSession();
+  if (!session) return login();
+  me = must(await sb.from('profiles').select().eq('id', session.user.id).maybeSingle());
+  if (!me) { await sb.auth.signOut(); return login() }
+  $('who').innerHTML = `${esc(me.full_name)} <button id="pw">تغییر رمز</button> <button id="out">خروج</button>`;
+  $('out').onclick = async () => { await sb.auth.signOut(); login() };
+  $('pw').onclick = async () => { const p = prompt('رمز جدید (حداقل ۸ رقم)'); if (p) { must(await sb.auth.updateUser({password:latin(p)})); alert('رمز تغییر کرد') } };
+  me.role === 'admin' ? admin() : teacher();
+}
+
+function admin(){
+  $('app').innerHTML = `<div class="row">${[['classes','کلاس‌ها'],['teachers','معلمان'],['absent','غایبین']].map(([k,t])=>`<button class="${tab===k?'':'alt'}" data-t="${k}">${t}</button>`).join('')}</div><div id="box"></div>`;
+  document.querySelectorAll('[data-t]').forEach(b => b.onclick = () => { tab = b.dataset.t; admin() });
+  ({classes, teachers, absent})[tab]();
+}
+
+// فرم مشترک افزودن و ویرایش
+function form(el, title, fields, values, onSave){
+  el.innerHTML = `<div class="item"><b>${title}</b><div class="row">${fields.map(([k,l])=>`<label>${l}<br><input data-f="${k}" value="${esc(values[k])}"></label>`).join('')}</div><div class="row"><button data-ok>ذخیره</button><button class="alt" data-no>انصراف</button></div></div>`;
+  el.querySelector('[data-no]').onclick = () => el.innerHTML = '';
+  el.querySelector('[data-ok]').onclick = async () => {
+    const v = Object.fromEntries([...el.querySelectorAll('[data-f]')].map(i=>[i.dataset.f, i.value.trim()]));
+    if (await onSave(v) !== false) el.innerHTML = '';
+  };
+  el.scrollIntoView();
+}
+
+const FIELDS = [['national_code','کد ملی'],['first_name','نام'],['last_name','نام خانوادگی'],['father_name','نام پدر'],['parent_phone','شماره تماس پدر'],['mother_name','نام مادر'],['mother_phone','شماره تماس مادر']];
+function clean(v){
+  const o = {};
+  FIELDS.forEach(([k]) => o[k] = String(v[k] ?? '').trim());
+  for (const k of ['parent_phone','mother_phone']) { o[k] = latin(o[k]).replace(/[^\d+]/g,''); if (/^9\d{9}$/.test(o[k])) o[k] = '0'+o[k] }
+  o.national_code = latin(o.national_code).replace(/\D/g,'');
+  if (o.national_code.length === 8 || o.national_code.length === 9) o.national_code = o.national_code.padStart(10,'0');
+  o.full_name = (o.first_name+' '+o.last_name).trim();
+  return o;
+}
+
+// فهرست، ویرایش و ورود اکسل دانش‌آموزان (مدیر و معلم)
+async function studentsPanel(el, classId, changed = () => {}){
+  const list = must(await sb.from('students').select().eq('class_id',classId).order('last_name').order('first_name'));
+  const redraw = () => { studentsPanel(el, classId, changed); changed() };
+  el.innerHTML = `<div class="row"><button data-new>افزودن دانش‌آموز</button><button class="alt" data-sm>دانلود نمونه اکسل</button><label>ورود از اکسل <input type="file" accept=".xlsx,.xls,.csv"></label></div><div data-form></div>` +
+    `<div class="tbl"><table><tr><th>ردیف</th>${FIELDS.map(([,l])=>`<th>${l}</th>`).join('')}<th>عملیات</th></tr>` +
+    list.map((x,i)=>`<tr><td>${(i+1).toLocaleString('fa')}</td>${FIELDS.map(([k])=>`<td>${esc(x[k]||'—')}</td>`).join('')}<td><button class="alt" data-e="${x.id}">ویرایش</button> <button class="alt" data-d="${x.id}">حذف</button></td></tr>`).join('') + '</table></div>';
+  const box = el.querySelector('[data-form]');
+  const edit = x => form(box, x.id?'ویرایش دانش‌آموز':'دانش‌آموز جدید', FIELDS, x, async v => {
+    const o = clean(v);
+    if (!o.first_name || !o.last_name) { alert('نام و نام خانوادگی را وارد کنید.'); return false }
+    if (o.national_code && o.national_code.length !== 10) { alert('کد ملی باید ۱۰ رقم باشد.'); return false }
+    must(x.id ? await sb.from('students').update(o).eq('id',x.id) : await sb.from('students').insert({...o, class_id:classId}));
+    redraw();
+  });
+  el.querySelector('[data-new]').onclick = () => edit({});
+  el.querySelectorAll('[data-e]').forEach(b => b.onclick = () => edit(list.find(x=>x.id==b.dataset.e)));
+  el.querySelectorAll('[data-d]').forEach(b => b.onclick = async () => { if (confirm('دانش‌آموز و سوابق حضور و غیابش حذف شود؟')) { must(await sb.from('students').delete().eq('id',b.dataset.d)); redraw() } });
+  el.querySelector('[data-sm]').onclick = () => save([Object.fromEntries([['ردیف',1], ...FIELDS.map(([,l])=>[l,''])])], 'students.xlsx');
+  el.querySelector('[type=file]').onchange = async e => {
+    const rows = {};
+    (await excel(e.target.files[0])).forEach(r => {
+      const o = clean(Object.fromEntries(FIELDS.map(([k,l])=>[k, r[l] || (k==='parent_phone' ? r['شماره والدین'] : '')])));
+      if (!o.first_name || !o.last_name) return;
+      const old = list.find(x=>x.full_name===o.full_name);   // خانه خالی، اطلاعات قبلی را پاک نمی‌کند
+      FIELDS.forEach(([k]) => o[k] ||= old?.[k] || '');
+      rows[o.full_name] = {...o, class_id:classId};
+    });
+    const data = Object.values(rows);
+    if (!data.length) return alert('نامی پیدا نشد. عنوان ستون‌ها را بررسی کنید.');
+    must(await sb.from('students').upsert(data, {onConflict:'class_id,full_name'}));
+    alert(data.length+' دانش‌آموز ثبت شد'); redraw();
+  };
+}
+
+async function classes(){
+  const [list, ts] = [must(await sb.from('classes').select().order('name')), must(await sb.from('profiles').select().eq('role','teacher').order('full_name'))];
+  $('box').innerHTML = `<div class="row"><input id="cn" placeholder="نام کلاس، مثلاً پنجم الف"><button id="mk">ایجاد کلاس</button></div>` +
+    '<div id="edit"></div>' + list.map(c=>`<div class="item"><b>${esc(c.name)}</b><select data-c="${c.id}"><option value="">بدون معلم</option>${ts.map(t=>`<option value="${t.id}" ${t.id===c.teacher_id?'selected':''}>${esc(t.full_name)}</option>`).join('')}</select><button class="alt" data-n="${c.id}">ویرایش</button><button class="alt" data-st="${c.id}">دانش‌آموزان</button><button class="alt" data-x="${c.id}">حذف</button></div>`).join('') + '<div id="stu"></div>';
+  document.querySelectorAll('[data-n]').forEach(b => b.onclick = () => form($('edit'), 'ویرایش کلاس', [['name','نام کلاس']], list.find(c=>c.id==b.dataset.n), async v => {
+    if (!v.name) return false;
+    must(await sb.from('classes').update({name:v.name}).eq('id',b.dataset.n)); classes();
+  }));
+  document.querySelectorAll('[data-st]').forEach(b => b.onclick = async () => { await studentsPanel($('stu'), +b.dataset.st); $('stu').prepend(Object.assign(document.createElement('h3'), {textContent:'دانش‌آموزان '+list.find(c=>c.id==b.dataset.st).name})); $('stu').scrollIntoView() });
+  $('mk').onclick = async () => { const name = $('cn').value.trim(); if (name) { must(await sb.from('classes').insert({name})); classes() } };
+  document.querySelectorAll('[data-c]').forEach(s => s.onchange = async () => must(await sb.from('classes').update({teacher_id:s.value||null}).eq('id',s.dataset.c)));
+  document.querySelectorAll('[data-x]').forEach(b => b.onclick = async () => { if (confirm('کلاس، دانش‌آموزان و سوابق آن حذف شوند؟')) { must(await sb.from('classes').delete().eq('id',b.dataset.x)); classes() } });
+}
+
+async function createTeacher(name, username, password){
+  const r = crypto.getRandomValues(new Uint32Array(2));
+  username ||= 't'+(10000+r[0]%90000);
+  password ||= String(10000000+r[1]%90000000);
+  const {data, error} = await signer.auth.signUp({email:username+DOMAIN, password});
+  if (error) return {error};
+  const res = await sb.from('profiles').insert({id:data.user.id, full_name:name, username, role:'teacher'});
+  return res.error ? {error:res.error} : {row:{'نام':name, 'نام کاربری':username, 'رمز':password}};
+}
+
+async function teachers(){
+  const list = must(await sb.from('profiles').select().eq('role','teacher').order('full_name'));
+  $('box').innerHTML = `<p><b>افزودن دستی معلم</b></p><div class="row"><input id="tn" placeholder="نام و نام خانوادگی"><input id="tu" placeholder="نام کاربری (اختیاری)" dir="ltr" autocapitalize="off"><input id="tp" placeholder="رمز (اختیاری)" dir="ltr"><button id="add">افزودن معلم</button></div><p>فایل اکسل با ستون «نام و نام خانوادگی»</p><div class="row"><input type="file" id="f" accept=".xlsx,.xls,.csv"><button class="alt" id="sm">دانلود نمونه</button></div><p id="msg"></p>` +
+    list.map(t=>`<div class="item"><span>${esc(t.full_name)}</span><code dir="ltr">${esc(t.username)}</code><span dir="ltr">${esc(t.phone||'')}</span><button class="alt" data-te="${t.id}">ویرایش</button><button class="alt" data-r="${t.id}">ریست رمز</button></div>`).join('');
+  $('box').insertAdjacentHTML('afterbegin', '<div id="edit"></div>');
+  document.querySelectorAll('[data-te]').forEach(b => b.onclick = () => form($('edit'), 'ویرایش معلم', [['full_name','نام و نام خانوادگی'],['username','نام کاربری'],['phone','شماره تماس']], list.find(t=>t.id===b.dataset.te), async v => {
+    const username = latin(v.username).toLowerCase();
+    if (!v.full_name || !/^[a-z0-9._]{3,30}$/.test(username)) { alert('نام و نام کاربری (۳ تا ۳۰ حرف انگلیسی یا عدد) را درست وارد کنید.'); return false }
+    must(await sb.rpc('update_teacher', {teacher:b.dataset.te, new_name:v.full_name, new_username:username, new_phone:latin(v.phone)}));
+    teachers();
+  }));
+  $('add').onclick = async () => {
+    const name = $('tn').value.trim(), username = latin($('tu').value).toLowerCase(), password = latin($('tp').value);
+    if (!name) return alert('نام معلم را وارد کنید.');
+    if (username && !/^[a-z0-9._]{3,30}$/.test(username)) return alert('نام کاربری: ۳ تا ۳۰ حرف انگلیسی یا عدد، بدون فاصله.');
+    if (password && password.length < 8) return alert('رمز باید حداقل ۸ نویسه باشد.');
+    $('add').disabled = true;
+    const res = await createTeacher(name, username, password);
+    if (res.error) { $('add').disabled = false; return alert('خطا: '+res.error.message) }
+    prompt('معلم اضافه شد. نام کاربری و رمز را یادداشت کنید:', res.row['نام کاربری']+' / '+res.row['رمز']);
+    teachers();
+  };
+  document.querySelectorAll('[data-r]').forEach(btn => btn.onclick = async () => {
+    const t = list.find(x=>x.id===btn.dataset.r);
+    const random = String(10000000+crypto.getRandomValues(new Uint32Array(1))[0]%90000000);
+    const typed = prompt('رمز جدید برای '+t.full_name+' (حداقل ۸ نویسه):', random);
+    if (typed === null) return;
+    const password = latin(typed);
+    if (password.length < 8) return alert('رمز باید حداقل ۸ نویسه باشد.');
+    must(await sb.rpc('reset_teacher_password', {teacher:t.id, new_password:password}));
+    prompt('رمز تغییر کرد. آن را به معلم بدهید:', t.username+' / '+password);
+  });
+  $('sm').onclick = () => save([{'نام و نام خانوادگی':'نام معلم'}], 'teachers.xlsx');
+  $('f').onchange = async e => {
+    const names = (await excel(e.target.files[0])).map(r=>String(r['نام و نام خانوادگی'] || Object.values(r).find(v=>isNaN(latin(v))) || '').trim()).filter(n => n && !list.some(t=>t.full_name===n));
+    const made = [], failed = [];
+    for (const name of new Set(names)) {
+      $('msg').textContent = 'در حال ساخت حساب: '+name;
+      const res = await createTeacher(name);
+      res.error ? failed.push(name+': '+res.error.message) : made.push(res.row);
+    }
+    if (made.length) save(made, 'teacher-accounts.xlsx');
+    alert(`${made.length} حساب ساخته شد.` + (failed.length ? '\nناموفق:\n'+failed.join('\n') : ''));
+    teachers();
+  };
+}
+
+function absent(){
+  $('box').innerHTML = '<div id="cal"></div><div id="list"></div>';
+  const load = async () => {
+    const asked = iso(day);
+    const rows = must(await sb.from('attendance').select('period,student_id,students(full_name,father_name,parent_phone,mother_name,mother_phone,classes(name))').eq('day',asked).eq('absent',true).order('period').limit(1000));
+    if (asked !== iso(day) || !$('list')) return;
+    const by = {};
+    rows.forEach(r => (by[r.student_id] ??= {...r.students, p:[]}).p.push(r.period));
+    $('list').innerHTML = Object.values(by).map(s=>`<div class="item"><span><b>${esc(s.full_name)}</b> (${esc(s.classes.name)})<br>زنگ ${s.p.join('، ')}</span><span>${[['پدر',s.parent_phone],['مادر',s.mother_phone]].map(([w,n])=>n?`<a class="call" href="tel:${esc(n)}">تماس با ${w}</a> <small dir="ltr">${esc(n)}</small>`:`<small>شماره ${w} ثبت نشده</small>`).join('<br><br>')}</span></div>`).join('') || '<p>برای این روز غیبتی ثبت نشده است.</p>';
+  };
+  calendar($('cal'), load); load();
+}
+
+async function teacher(){
+  const list = must(await sb.from('classes').select().eq('teacher_id',me.id).order('name'));
+  if (!list.length) return $('app').textContent = 'هنوز کلاسی به شما داده نشده است. به مدیر اطلاع دهید.';
+  $('app').innerHTML = `<select id="cls">${list.map(c=>`<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select>
+  <details><summary>دانش‌آموزان کلاس (افزودن و ویرایش)</summary><div id="stu"></div></details>
+  <div id="cal"></div><div class="bells" id="bells"></div><div id="list"></div>`;
+  let students = [], marks = {}, turn = 0;
+  const load = async () => {
+    const t = ++turn; $('list').textContent = 'در حال بارگذاری…';
+    $('bells').innerHTML = [1,2,3,4,5].map(n=>`<button class="${n===period?'':'alt'}" data-p="${n}">زنگ ${n}</button>`).join('');
+    document.querySelectorAll('[data-p]').forEach(b => b.onclick = () => { period = +b.dataset.p; load() });
+    const s = must(await sb.from('students').select().eq('class_id',$('cls').value).order('full_name'));
+    const a = s.length ? must(await sb.from('attendance').select().eq('day',iso(day)).eq('period',period).in('student_id',s.map(x=>x.id))) : [];
+    if (t !== turn) return;
+    students = s; marks = Object.fromEntries(a.map(x=>[x.student_id,x.absent]));
+    draw(a.length > 0);
+  };
+  const draw = saved => {
+    $('list').innerHTML = `<p>${saved?'حضور و غیاب این زنگ ثبت شده است.':'هنوز ثبت نشده است.'} روی نام غایبان بزنید.</p>` +
+      students.map(s=>`<div class="item ${marks[s.id]?'abs':''}" data-s="${s.id}" role="button" tabindex="0"><span>${esc(s.full_name)}</span><b>${marks[s.id]?'غایب':'حاضر'}</b></div>`).join('') +
+      (students.length?'<div class="row"><button id="ok">ثبت حضور و غیاب</button></div>':'');
+    document.querySelectorAll('[data-s]').forEach(el => el.onclick = () => { marks[el.dataset.s] = !marks[el.dataset.s]; draw(false) });
+    if ($('ok')) $('ok').onclick = async () => {
+      must(await sb.from('attendance').upsert(students.map(s=>({student_id:s.id, day:iso(day), period, absent:!!marks[s.id]}))));
+      draw(true); alert('ثبت شد');
+    };
+  };
+  const panel = () => studentsPanel($('stu'), +$('cls').value, load);
+  $('cls').onchange = () => { panel(); load() };
+  panel();
+  calendar($('cal'), load); load();
+}
+start();
+</script></body></html>
